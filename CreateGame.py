@@ -53,6 +53,8 @@ class GameRequest(BaseModel):
     keywords: List[str] = Field(..., description="상황 키워드")
     storyContext: Optional[str] = Field(None, description="이전 스토리 맥락 (연속 진행용)")
     turnCount: Optional[int] = Field(1, description="현재 턴 수")
+    correctCount: Optional[int] = Field(0, description="올바른 선택 횟수")
+    wrongCount: Optional[int] = Field(0, description="잘못된 선택 횟수")
 
 
 class Situation(BaseModel):
@@ -125,20 +127,39 @@ async def generate_story_content(
     activity: str,
     keywords: List[str],
     story_context: str,
-    turn_count: int
+    turn_count: int,
+    correct_count: int = 0,
+    wrong_count: int = 0
 ) -> Dict[str, Any]:
     """
     연속 스토리 콘텐츠 생성
-    
-    턴 수에 따라 엔딩 여부를 결정하고, 자연스러운 스토리 흐름 생성
+
+    턴 수에 따라 엔딩 여부를 결정하고, 선택 결과에 따른 자연스러운 스토리 흐름 생성
     """
     keywords_text = ", ".join(keywords)
-    
+    total_choices = correct_count + wrong_count
+
     # 엔딩 조건: 3~5턴 후 자연스럽게 종료
     should_end = turn_count >= 4 or (turn_count >= 3 and random.random() > 0.5)
-    
+
+    # 엔딩 타입 결정: 선택 결과에 따라
+    if total_choices > 0:
+        safety_rate = correct_count / total_choices
+        if safety_rate >= 0.8:
+            ending_type = "good"  # 대부분 안전한 선택
+            ending_mood = "행복하고 안전한"
+        elif safety_rate >= 0.5:
+            ending_type = "neutral"  # 반반
+            ending_mood = "다행히 무사하지만 아슬아슬했던"
+        else:
+            ending_type = "bad"  # 위험한 선택이 많음
+            ending_mood = "위험했던 상황을 겨우 모면한"
+    else:
+        ending_type = "good"
+        ending_mood = "평화로운"
+
     if should_end:
-        # 엔딩 생성
+        # 엔딩 생성 - 선택 결과 반영
         prompt = f"""당신은 해양 안전 교육 스토리 게임의 작가입니다.
 
 이전 스토리:
@@ -146,17 +167,25 @@ async def generate_story_content(
 
 현재 상황: {player_count}명의 여행객이 {keywords_text}에서 {activity}을(를) 하고 있습니다.
 
-이제 스토리의 **자연스러운 엔딩**을 만들어주세요.
+**플레이어 선택 기록:**
+- 안전한 선택: {correct_count}회
+- 위험한 선택: {wrong_count}회
+- 엔딩 분위기: {ending_mood}
+
+이제 스토리의 **자연스러운 엔딩**을 만들어주세요. 플레이어의 선택에 따른 결과를 반영해야 합니다.
 
 다음 JSON 형식으로 정확히 응답해주세요 (다른 텍스트 없이 JSON만):
 {{
-    "weather": "현재 날씨",
-    "event": "마무리되는 상황 (긍정적인 결말)",
-    "description": "스토리의 마무리 장면을 3-4문장으로 묘사. 여행객들이 안전하게 하루를 마무리하는 모습",
-    "ending_message": "해양 안전 교육의 핵심 메시지를 담은 엔딩 문구 (2-3문장)"
+    "weather": "현재 날씨 (엔딩 분위기에 맞게)",
+    "event": "마무리되는 상황 (선택 결과에 맞는 결말)",
+    "description": "스토리의 마무리 장면을 3-4문장으로 묘사. 플레이어의 선택 결과가 자연스럽게 반영되어야 함",
+    "ending_message": "해양 안전 교육의 핵심 메시지를 담은 엔딩 문구 (2-3문장). 위험한 선택이 많았다면 경각심을, 안전한 선택이 많았다면 칭찬을"
 }}
 
-참고: 엔딩은 긍정적이고 교훈적이어야 합니다. 여행객들이 안전하게 즐거운 시간을 보냈다는 느낌으로 마무리해주세요."""
+중요:
+- 위험한 선택이 많았다면({wrong_count}회): 부상, 위기 상황, 구조대 출동 등 긴장감 있는 결말
+- 안전한 선택이 많았다면({correct_count}회): 즐겁고 무사한 하루, 뿌듯한 마무리
+- 반반이라면: 아슬아슬했지만 다행히 무사한 결말"""
 
     else:
         # 다음 스토리 장면 생성
@@ -204,15 +233,32 @@ async def generate_story_content(
         except json.JSONDecodeError as e:
             print(f"⚠️ JSON 파싱 실패: {e}")
     
-    # 폴백
+    # 폴백 - 선택 결과에 따른 엔딩
     if should_end:
-        return {
-            "weather": "맑은 하늘",
-            "event": "즐거운 하루가 마무리되고 있다",
-            "description": f"{player_count}명의 여행객이 안전하게 하루를 마무리했습니다. 해양 안전 수칙을 잘 지키며 즐거운 시간을 보냈습니다.",
-            "ending_message": "바다는 아름답지만 항상 안전이 먼저입니다. 오늘 배운 해양 안전 수칙을 기억하세요!",
-            "is_ending": True
-        }
+        if ending_type == "good":
+            return {
+                "weather": "맑은 하늘",
+                "event": "즐거운 하루가 마무리되고 있다",
+                "description": f"{player_count}명의 여행객이 안전하게 하루를 마무리했습니다. 해양 안전 수칙을 잘 지키며 즐거운 시간을 보냈습니다.",
+                "ending_message": "훌륭합니다! 안전한 선택들 덕분에 즐거운 하루를 보낼 수 있었어요. 앞으로도 해양 안전 수칙을 기억하세요!",
+                "is_ending": True
+            }
+        elif ending_type == "neutral":
+            return {
+                "weather": "구름이 걷히는 하늘",
+                "event": "아슬아슬했지만 무사히 하루를 마쳤다",
+                "description": f"{player_count}명의 여행객이 몇 번의 위험한 순간이 있었지만 다행히 무사했습니다. 조금 더 조심했다면 더 좋았을 거예요.",
+                "ending_message": "다행히 무사했지만 위험한 순간도 있었네요. 바다에서는 항상 안전이 먼저라는 걸 기억하세요!",
+                "is_ending": True
+            }
+        else:
+            return {
+                "weather": "흐린 하늘",
+                "event": "위험한 상황을 겨우 모면했다",
+                "description": f"{player_count}명의 여행객이 여러 위험한 상황에 처했습니다. 다행히 구조대의 도움으로 큰 사고는 피했지만 아찔한 하루였습니다.",
+                "ending_message": "오늘은 운이 좋았지만, 위험한 선택들이 많았어요. 바다는 아름답지만 방심하면 큰 사고로 이어질 수 있습니다. 안전 수칙을 꼭 지켜주세요!",
+                "is_ending": True
+            }
     else:
         return {
             "weather": "맑은 날씨",
@@ -227,13 +273,106 @@ async def generate_story_content(
 
 
 # ============================================================================
-# 이미지 생성
+# 이미지 생성 (Gemini AI 동적 프롬프트 + Pollinations.ai)
 # ============================================================================
 
-async def generate_image(activity: str, keywords: List[str], weather: str, event: str) -> str:
-    """Mock 이미지 URL 생성"""
-    prompt_hash = hashlib.md5(f"{activity}{weather}{event}".encode()).hexdigest()[:12]
-    return f"https://picsum.photos/seed/{prompt_hash}/1024/576"
+async def generate_image_prompt_with_ai(
+    activity: str,
+    weather: str,
+    event: str,
+    description: str,
+    options: List[str] = None,
+    is_ending: bool = False
+) -> str:
+    """
+    Gemini AI를 사용해 한국어 상황을 영어 이미지 프롬프트로 동적 변환
+    하드코딩 없이 완전히 동적으로 생성
+    """
+    options_text = ""
+    if options and len(options) > 0:
+        options_text = f"선택지: {', '.join(options)}"
+    
+    prompt_request = f"""다음 한국어 게임 상황을 영어 이미지 생성 프롬프트로 변환해주세요.
+
+상황 정보:
+- 활동: {activity}
+- 날씨: {weather}
+- 이벤트: {event}
+- 설명: {description}
+{f'- {options_text}' if options_text else ''}
+- 엔딩 여부: {'예 (평화로운 마무리 장면)' if is_ending else '아니오'}
+
+요구사항:
+1. 영어로만 작성
+2. 해양/해변 배경의 일러스트레이션 스타일
+3. 40단어 이내로 간결하게
+4. 단순히 쉼표로 구분된 키워드 나열 (문장 아님)
+5. "digital illustration, anime style" 로 시작
+6. 위험한 상황이면 dramatic atmosphere 포함
+7. 평화로운 상황이면 serene peaceful 포함
+
+프롬프트만 출력하세요 (다른 설명 없이):"""
+
+    result = await call_gemini_api(prompt_request)
+    
+    if result:
+        # 결과 정리
+        prompt = result.strip().strip('"').strip("'")
+        # 기본 품질 태그 추가
+        if "digital" not in prompt.lower():
+            prompt = "digital illustration, anime style, " + prompt
+        prompt += ", high quality, vibrant colors, 16:9"
+        return prompt
+    
+    # Gemini 실패시 기본 프롬프트 생성
+    base = "digital illustration, anime style, ocean beach scene"
+    if is_ending:
+        return f"{base}, peaceful sunset, happy ending, golden hour, calm waters, high quality"
+    elif "위험" in event or "폭풍" in event or "상어" in event:
+        return f"{base}, dramatic atmosphere, stormy ocean, warning, tension, high quality"
+    else:
+        return f"{base}, {activity}, {weather}, sunny tropical water, high quality"
+
+
+async def generate_image(
+    activity: str,
+    keywords: List[str],
+    weather: str,
+    event: str,
+    is_ending: bool = False,
+    description: str = "",
+    options: List[str] = None
+) -> str:
+    """
+    Pollinations.ai를 사용한 동적 AI 이미지 생성
+    Gemini로 동적 프롬프트 생성 후 이미지 URL 반환
+    """
+    # Gemini AI로 동적 프롬프트 생성
+    prompt = await generate_image_prompt_with_ai(
+        activity=activity,
+        weather=weather,
+        event=event,
+        description=description,
+        options=options,
+        is_ending=is_ending
+    )
+    
+    # 프롬프트 길이 제한 (URL 길이 제한 방지)
+    if len(prompt) > 500:
+        prompt = prompt[:500]
+
+    # URL 인코딩 - 안전한 문자 유지
+    import urllib.parse
+    encoded_prompt = urllib.parse.quote(prompt, safe=',')
+
+    # Pollinations.ai API URL
+    random_seed = random.randint(1, 999999)
+    image_url = f"https://image.pollinations.ai/prompt/{encoded_prompt}?width=1024&height=576&seed={random_seed}&nologo=true"
+
+    print(f"🖼️ AI 이미지 프롬프트: {prompt[:80]}...")
+    print(f"🔗 이미지 URL 길이: {len(image_url)}")
+
+    return image_url
 
 
 # ============================================================================
@@ -251,25 +390,21 @@ async def create_game(request: GameRequest) -> GameResponse:
     
     turn_count = request.turnCount or 1
     story_context = request.storyContext or ""
-    
-    # Gemini로 스토리 생성
+    correct_count = request.correctCount or 0
+    wrong_count = request.wrongCount or 0
+
+    # Gemini로 스토리 생성 - 선택 기록 전달
     content = await generate_story_content(
         player_count=request.playerCount,
         activity=request.activity,
         keywords=request.keywords,
         story_context=story_context,
-        turn_count=turn_count
+        turn_count=turn_count,
+        correct_count=correct_count,
+        wrong_count=wrong_count
     )
     
     is_ending = content.get('is_ending', False)
-    
-    # 이미지 생성
-    image_url = await generate_image(
-        request.activity,
-        request.keywords,
-        content['weather'],
-        content['event']
-    )
     
     # 상황 구성
     situation = Situation(
@@ -278,11 +413,9 @@ async def create_game(request: GameRequest) -> GameResponse:
         description=content['description']
     )
     
-    # 스토리 맥락 업데이트
-    new_context = f"{story_context}\n\n[턴 {turn_count}] {content['event']}: {content['description']}"
-    
     # 선택지 구성 (엔딩이 아닐 때만)
     options = []
+    option_texts = []
     if not is_ending:
         opt1 = Option(
             id=1, 
@@ -297,9 +430,24 @@ async def create_game(request: GameRequest) -> GameResponse:
             nextActivity=content['option2_next']
         )
         options = [opt1, opt2]
+        option_texts = [content['option1_text'], content['option2_text']]
         random.shuffle(options)
         for i, opt in enumerate(options):
             opt.id = i + 1
+    
+    # 이미지 생성 (선택지 정보 포함)
+    image_url = await generate_image(
+        activity=request.activity,
+        keywords=request.keywords,
+        weather=content['weather'],
+        event=content['event'],
+        is_ending=is_ending,
+        description=content['description'],
+        options=option_texts
+    )
+    
+    # 스토리 맥락 업데이트
+    new_context = f"{story_context}\n\n[턴 {turn_count}] {content['event']}: {content['description']}"
     
     return GameResponse(
         pageId=str(uuid.uuid4()),
@@ -312,6 +460,24 @@ async def create_game(request: GameRequest) -> GameResponse:
         storyContext=new_context,
         isCached=False
     )
+
+
+@app.get("/api/activities")
+async def get_activities():
+    """동적 활동 목록 반환"""
+    activities = [
+        "스노클링",
+        "해변 수영",
+        "카약 타기",
+        "보트 투어",
+        "해변 산책",
+        "서핑",
+        "스쿠버 다이빙",
+        "낚시",
+        "제트스키",
+        "패들보드"
+    ]
+    return {"activities": activities}
 
 
 @app.get("/health")
